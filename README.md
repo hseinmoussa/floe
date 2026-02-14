@@ -29,7 +29,7 @@ Add `floe` to your `mix.exs`:
 ```elixir
 def deps do
   [
-    {:floe, "~> 0.1.0"}
+    {:floe, "~> 0.2.0"}
   ]
 end
 ```
