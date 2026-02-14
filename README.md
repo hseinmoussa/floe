@@ -5,13 +5,17 @@
 
 Durable workflow orchestration for Elixir, built on [Oban](https://github.com/sorentwo/oban).
 
-Define multi-step workflows with **saga-pattern compensation**, **automatic retries**, and **timeouts**. Each step runs as an Oban job — giving you durability, observability, and fault tolerance out of the box.
+Define multi-step workflows with **parallel execution**, **conditional branching**, **external signals**, **saga-pattern compensation**, and **automatic retries**. Each step runs as an Oban job — giving you durability, observability, and fault tolerance out of the box.
 
 Think [Temporal](https://temporal.io/) but idiomatic Elixir, without the separate server.
 
 ## Features
 
-- **Declarative DSL** — define workflows as a sequence of steps with a simple macro
+- **Declarative DSL** — define workflows with a simple macro
+- **Parallel steps** — run steps concurrently with `parallel do...end`
+- **Conditional branching** — skip steps at runtime with `when:` conditions
+- **External signals** — pause workflows with `wait_for` and resume with `Floe.signal/3`
+- **Delayed start** — schedule workflows with `delay:` or `scheduled_at:` options
 - **Durable execution** — each step persists in Postgres via Oban, survives crashes and restarts
 - **Saga compensation** — on failure, previously completed steps are compensated in reverse order
 - **Automatic retries** — configurable retry count and backoff per step
@@ -130,10 +134,14 @@ end
 defmodule MyApp.OrderWorkflow do
   use Floe.Workflow
 
-  step :charge, MyApp.Steps.ChargePayment,
-    retry: [max_attempts: 5, backoff: :exponential]
+  step :validate, MyApp.Steps.ValidateOrder
 
-  step :reserve, MyApp.Steps.ReserveInventory
+  parallel do
+    step :charge, MyApp.Steps.ChargePayment,
+      retry: [max_attempts: 5, backoff: :exponential]
+
+    step :reserve, MyApp.Steps.ReserveInventory
+  end
 
   step :notify, MyApp.Steps.SendConfirmation
 end
@@ -152,7 +160,7 @@ end
 
 # Check status
 {:ok, execution} = Floe.get(execution.id)
-execution.status  # :pending | :running | :completed | :failed | :compensating | :compensated
+execution.status  # :pending | :running | :completed | :failed | :waiting | :compensated
 
 # Cancel
 {:ok, execution} = Floe.cancel(execution.id)
@@ -162,27 +170,98 @@ execution.status  # :pending | :running | :completed | :failed | :compensating |
 
 ```
 Floe.start(OrderWorkflow, input)
-  │
-  ├── Creates execution record (Postgres)
-  ├── Creates step records for each step
-  └── Enqueues first step as Oban job
-        │
-        ├── Step 1: charge ──→ {:ok, output} ──→ enqueue step 2
-        │                  └─→ {:error, _}  ──→ retry or compensate
-        │
-        ├── Step 2: reserve ──→ {:ok, output} ──→ enqueue step 3
-        │
-        └── Step 3: notify ──→ {:ok, output} ──→ workflow complete!
+  |
+  +-- Creates execution record (Postgres)
+  +-- Creates step records for each step
+  +-- Enqueues first group as Oban jobs
+        |
+        +-- Group 0: validate --> {:ok, output} --> enqueue group 1
+        |
+        +-- Group 1: [charge | reserve] --> both {:ok, output} --> enqueue group 2
+        |            (parallel, concurrent)
+        +-- Group 2: notify --> {:ok, output} --> workflow complete!
 ```
 
 **On failure (saga compensation):**
 
 ```
-Step 3 fails after retries exhausted
-  │
-  └── Compensator runs in reverse:
-        ├── compensate(:reserve) → release inventory
-        └── compensate(:charge) → refund payment
+Step fails after retries exhausted
+  |
+  +-- Compensator runs in reverse:
+        +-- compensate(:reserve) -> release inventory
+        +-- compensate(:charge) -> refund payment
+```
+
+## Parallel steps
+
+Steps inside a `parallel` block run concurrently. The workflow waits for all parallel steps to complete before advancing to the next group.
+
+```elixir
+defmodule MyApp.OrderWorkflow do
+  use Floe.Workflow
+
+  step :validate, MyApp.Steps.ValidateOrder
+
+  parallel do
+    step :charge, MyApp.Steps.ChargePayment
+    step :reserve, MyApp.Steps.ReserveInventory
+  end
+
+  step :notify, MyApp.Steps.SendConfirmation
+end
+```
+
+## Conditional branching
+
+Use the `when:` option to conditionally execute a step. The function receives `(input, context)` and should return a boolean. When the condition returns `false`, the step is skipped.
+
+```elixir
+defmodule MyApp.OrderWorkflow do
+  use Floe.Workflow
+
+  step :validate, MyApp.Steps.ValidateOrder
+
+  step :premium_notify, MyApp.Steps.PremiumNotify,
+    when: fn input, _ctx -> input["tier"] == "premium" end
+
+  step :notify, MyApp.Steps.SendConfirmation
+end
+```
+
+## External signals (pause/resume)
+
+Use `wait_for` to pause a workflow until an external event arrives. Resume it with `Floe.signal/3`. The signal data is merged into the workflow input for subsequent steps.
+
+```elixir
+defmodule MyApp.ApprovalWorkflow do
+  use Floe.Workflow
+
+  step :validate, MyApp.Steps.ValidateOrder
+  wait_for :approval
+  step :process, MyApp.Steps.ProcessOrder
+end
+```
+
+```elixir
+# Start the workflow -- it pauses at wait_for
+{:ok, exec} = Floe.start(MyApp.ApprovalWorkflow, %{order_id: 42})
+
+# Later, when approval arrives:
+{:ok, resumed} = Floe.signal(exec.id, :approval, %{approved_by: "admin"})
+# Workflow resumes and runs :process step
+```
+
+## Delayed start
+
+Schedule workflows to start after a delay or at a specific time.
+
+```elixir
+# Start after 30 seconds
+{:ok, exec} = Floe.start(MyApp.OrderWorkflow, input, delay: 30)
+
+# Start at a specific time
+future = DateTime.add(DateTime.utc_now(), 3600, :second)
+{:ok, exec} = Floe.start(MyApp.OrderWorkflow, input, scheduled_at: future)
 ```
 
 ## Step options
@@ -199,7 +278,10 @@ step :name, StepModule,
   timeout: :timer.minutes(2),
 
   # Explicit compensation function (overrides module's compensate/2)
-  compensate_with: {MyApp.Compensations, :custom_refund}
+  compensate_with: {MyApp.Compensations, :custom_refund},
+
+  # Conditional execution
+  when: fn input, _ctx -> input["should_run"] == true end
 ```
 
 ## Step context
@@ -223,8 +305,29 @@ end
 | Steps as Oban jobs | Durable, retryable, observable via Oban telemetry |
 | Postgres for state | Your app already has it, no Redis/external store required |
 | Saga over 2PC | Practical for distributed services, explicit compensation |
-| Sequential steps | Predictable, debuggable execution; parallel support planned |
+| Group-based execution | Steps advance by group; parallel steps share a group, sequential steps get their own |
+| Row-level locking | `SELECT FOR UPDATE` ensures safe concurrent parallel step completion |
 | Compile-time DSL | Catches errors early, provides clear workflow definitions |
+
+## Testing
+
+Run the test suite:
+
+```bash
+mix test
+```
+
+For verbose output:
+
+```bash
+mix test --trace
+```
+
+Run the interactive features demo (requires a local Postgres):
+
+```bash
+mix run examples/features_demo.exs
+```
 
 ## Requires
 
