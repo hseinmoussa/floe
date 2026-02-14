@@ -36,6 +36,8 @@ defmodule Floe.MixProject do
       {:ecto_sql, "~> 3.10"},
       {:postgrex, ">= 0.0.0"},
       {:jason, "~> 1.4"},
+      {:phoenix_live_view, "~> 1.0", optional: true},
+      {:bandit, "~> 1.0", only: :dev, runtime: false},
       {:ex_doc, "~> 0.31", only: :dev, runtime: false}
     ]
   end
