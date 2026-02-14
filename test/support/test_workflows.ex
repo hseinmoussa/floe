@@ -1,3 +1,5 @@
+# --- Step modules ---
+
 defmodule Floe.Test.Steps.StepA do
   @behaviour Floe.Step
 
@@ -70,7 +72,36 @@ defmodule Floe.Test.Steps.CompensatingStepB do
   end
 end
 
-# Workflows
+# --- New step modules for parallel, conditional, signal features ---
+
+defmodule Floe.Test.Steps.ParallelStepA do
+  @behaviour Floe.Step
+
+  @impl true
+  def execute(_input, _context) do
+    {:ok, %{parallel_a: "done"}}
+  end
+end
+
+defmodule Floe.Test.Steps.ParallelStepB do
+  @behaviour Floe.Step
+
+  @impl true
+  def execute(_input, _context) do
+    {:ok, %{parallel_b: "done"}}
+  end
+end
+
+defmodule Floe.Test.Steps.PremiumStep do
+  @behaviour Floe.Step
+
+  @impl true
+  def execute(_input, _context) do
+    {:ok, %{premium: "notified"}}
+  end
+end
+
+# --- Workflows ---
 
 defmodule Floe.Test.SimpleWorkflow do
   use Floe.Workflow
@@ -92,4 +123,51 @@ defmodule Floe.Test.RetryWorkflow do
   use Floe.Workflow
 
   step(:failing, Floe.Test.Steps.FailingStep, retry: [max_attempts: 3])
+end
+
+# --- New workflows ---
+
+defmodule Floe.Test.ParallelWorkflow do
+  use Floe.Workflow
+
+  step(:validate, Floe.Test.Steps.StepA)
+
+  parallel do
+    step(:charge, Floe.Test.Steps.ParallelStepA)
+    step(:reserve, Floe.Test.Steps.ParallelStepB)
+  end
+
+  step(:notify, Floe.Test.Steps.StepC)
+end
+
+defmodule Floe.Test.ConditionalWorkflow do
+  use Floe.Workflow
+
+  step(:validate, Floe.Test.Steps.StepA)
+
+  step(:premium_notify, Floe.Test.Steps.PremiumStep,
+    when: fn input, _ctx ->
+      (input["tier"] || input[:tier]) == "premium"
+    end
+  )
+
+  step(:notify, Floe.Test.Steps.StepC)
+end
+
+defmodule Floe.Test.SignalWorkflow do
+  use Floe.Workflow
+
+  step(:validate, Floe.Test.Steps.StepA)
+  wait_for(:approval)
+  step(:process, Floe.Test.Steps.StepC)
+end
+
+defmodule Floe.Test.AllSkippedWorkflow do
+  use Floe.Workflow
+
+  step(:validate, Floe.Test.Steps.StepA)
+
+  step(:skip_me, Floe.Test.Steps.StepB, when: fn _input, _ctx -> false end)
+
+  step(:notify, Floe.Test.Steps.StepC)
 end

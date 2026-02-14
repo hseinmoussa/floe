@@ -4,8 +4,7 @@ defmodule Floe.Compensator do
 
   When a workflow step fails after exhausting retries, the compensator
   runs compensation functions for all previously completed steps in
-  reverse order. This implements the saga pattern for distributed
-  transactions.
+  reverse order. Skipped and waiting steps are not compensated.
   """
 
   import Ecto.Query
@@ -17,7 +16,7 @@ defmodule Floe.Compensator do
   Iterates through completed steps in reverse order and calls their
   compensation functions. If all compensations succeed, the workflow
   status is set to `:compensated`. If any compensation fails, the
-  workflow status remains `:compensating` with the error recorded.
+  workflow status remains `:failed` with the error recorded.
   """
   def compensate(workflow_id, workflow_module) do
     repo = Config.repo()
@@ -26,6 +25,7 @@ defmodule Floe.Compensator do
       repo.get!(Execution, workflow_id)
       |> repo.preload(steps: from(s in StepRecord, order_by: [desc: s.position]))
 
+    # Only compensate completed steps (not skipped, waiting, or pending)
     completed_steps =
       Enum.filter(execution.steps, &(&1.status == :completed))
 
@@ -41,27 +41,31 @@ defmodule Floe.Compensator do
         step_name = String.to_existing_atom(step_record.name)
         step_def = workflow_module.__floe_step__(step_name)
 
-        # Mark step as compensating
-        step_record
-        |> StepRecord.status_changeset(:compensating)
-        |> repo.update!()
+        if step_def == nil do
+          :ok
+        else
+          # Mark step as compensating
+          step_record
+          |> StepRecord.status_changeset(:compensating)
+          |> repo.update!()
 
-        case run_compensation(step_def, step_record, results, workflow_id) do
-          :ok ->
-            step_record
-            |> StepRecord.status_changeset(:compensated, %{completed_at: DateTime.utc_now()})
-            |> repo.update!()
+          case run_compensation(step_def, step_record, results, workflow_id) do
+            :ok ->
+              step_record
+              |> StepRecord.status_changeset(:compensated, %{completed_at: DateTime.utc_now()})
+              |> repo.update!()
 
-            :ok
+              :ok
 
-          {:error, reason} ->
-            step_record
-            |> StepRecord.status_changeset(:compensating, %{
-              error: %{"compensation_error" => inspect(reason)}
-            })
-            |> repo.update!()
+            {:error, reason} ->
+              step_record
+              |> StepRecord.status_changeset(:compensating, %{
+                error: %{"compensation_error" => inspect(reason)}
+              })
+              |> repo.update!()
 
-            {:error, step_name, reason}
+              {:error, step_name, reason}
+          end
         end
       end)
 

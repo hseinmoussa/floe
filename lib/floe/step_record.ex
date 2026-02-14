@@ -9,11 +9,22 @@ defmodule Floe.StepRecord do
   @primary_key {:id, :binary_id, autogenerate: true}
   @timestamps_opts [type: :utc_datetime_usec]
 
-  @statuses [:pending, :running, :completed, :failed, :compensating, :compensated]
+  @statuses [
+    :pending,
+    :running,
+    :completed,
+    :failed,
+    :compensating,
+    :compensated,
+    :skipped,
+    :waiting
+  ]
 
   schema "floe_steps" do
     field(:name, :string)
     field(:position, :integer)
+    field(:group, :integer)
+    field(:type, :string, default: "step")
     field(:status, Ecto.Enum, values: @statuses)
     field(:input, :map)
     field(:output, :map)
@@ -30,7 +41,7 @@ defmodule Floe.StepRecord do
   @doc false
   def create_changeset(attrs) do
     %__MODULE__{}
-    |> cast(attrs, [:name, :position, :workflow_id, :input])
+    |> cast(attrs, [:name, :position, :group, :type, :workflow_id, :input])
     |> validate_required([:name, :position, :workflow_id])
     |> put_change(:status, :pending)
     |> put_change(:attempts, 0)

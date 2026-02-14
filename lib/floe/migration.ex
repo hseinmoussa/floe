@@ -49,6 +49,8 @@ defmodule Floe.Migration do
 
       add(:name, :string, null: false)
       add(:position, :integer, null: false)
+      add(:group, :integer)
+      add(:type, :string, null: false, default: "step")
       add(:status, :string, null: false, default: "pending")
       add(:input, :map)
       add(:output, :map)
@@ -62,6 +64,7 @@ defmodule Floe.Migration do
 
     create(index(:floe_steps, [:workflow_id]))
     create(index(:floe_steps, [:workflow_id, :position]))
+    create(index(:floe_steps, [:workflow_id, :group]))
     create(index(:floe_steps, [:status]))
   end
 

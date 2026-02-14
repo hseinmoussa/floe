@@ -9,7 +9,16 @@ defmodule Floe.Execution do
   @primary_key {:id, :binary_id, autogenerate: true}
   @timestamps_opts [type: :utc_datetime_usec]
 
-  @statuses [:pending, :running, :completed, :failed, :compensating, :compensated, :cancelled]
+  @statuses [
+    :pending,
+    :running,
+    :completed,
+    :failed,
+    :compensating,
+    :compensated,
+    :cancelled,
+    :waiting
+  ]
 
   schema "floe_workflows" do
     field(:name, :string)

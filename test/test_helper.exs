@@ -1,7 +1,8 @@
 # Start the test repo
 {:ok, _} = Floe.TestRepo.start_link()
 
-# Run migrations
+# Run migrations (drop and recreate to handle schema changes)
+Ecto.Migrator.down(Floe.TestRepo, 0, Floe.TestMigration, log: false)
 Ecto.Migrator.up(Floe.TestRepo, 0, Floe.TestMigration)
 
 # Start Oban in inline mode for synchronous job execution

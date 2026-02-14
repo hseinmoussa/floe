@@ -12,7 +12,7 @@ defmodule Floe.Worker do
     max_attempts: 1
 
   import Ecto.Query
-  alias Floe.{Engine, StepRecord}
+  alias Floe.{Config, Engine, Execution, StepRecord}
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: args}) do
@@ -31,46 +31,60 @@ defmodule Floe.Worker do
     step_name = String.to_existing_atom(step_name_str)
     step_def = workflow_module.__floe_step__(step_name)
 
-    # Mark step as running
-    repo = Floe.Config.repo()
+    repo = Config.repo()
 
-    step_record =
-      repo.one!(
-        from(s in StepRecord,
-          where: s.workflow_id == ^workflow_id,
-          where: s.name == ^step_name_str
-        )
-      )
+    # Check execution status — skip if cancelled or terminal
+    execution = repo.get!(Execution, workflow_id)
 
-    step_record
-    |> StepRecord.status_changeset(:running, %{started_at: DateTime.utc_now()})
-    |> repo.update!()
-
-    # Build input and context
-    input = Engine.build_step_input(workflow_id)
-    context = Engine.build_context(workflow_id, step_name)
-
-    # Execute the step with optional timeout
-    result =
-      if step_def.timeout do
-        task = Task.async(fn -> step_def.module.execute(input, context) end)
-
-        case Task.yield(task, step_def.timeout) || Task.shutdown(task) do
-          {:ok, result} -> result
-          nil -> {:error, :timeout}
-        end
-      else
-        step_def.module.execute(input, context)
+    if execution.status in [:cancelled, :completed, :failed, :compensated] do
+      :ok
+    else
+      # Transition delayed workflows from pending to running
+      if execution.status == :pending do
+        execution
+        |> Execution.status_changeset(:running, %{started_at: DateTime.utc_now()})
+        |> repo.update!()
       end
 
-    case result do
-      {:ok, output} when is_map(output) ->
-        Engine.advance(workflow_id, workflow_module, step_name, output)
-        :ok
+      # Mark step as running
+      step_record =
+        repo.one!(
+          from(s in StepRecord,
+            where: s.workflow_id == ^workflow_id,
+            where: s.name == ^step_name_str
+          )
+        )
 
-      {:error, reason} ->
-        Engine.fail(workflow_id, workflow_module, step_name, reason)
-        :ok
+      step_record
+      |> StepRecord.status_changeset(:running, %{started_at: DateTime.utc_now()})
+      |> repo.update!()
+
+      # Build input and context
+      input = Engine.build_step_input(workflow_id)
+      context = Engine.build_context(workflow_id, step_name)
+
+      # Execute the step with optional timeout
+      result =
+        if step_def.timeout do
+          task = Task.async(fn -> step_def.module.execute(input, context) end)
+
+          case Task.yield(task, step_def.timeout) || Task.shutdown(task) do
+            {:ok, result} -> result
+            nil -> {:error, :timeout}
+          end
+        else
+          step_def.module.execute(input, context)
+        end
+
+      case result do
+        {:ok, output} when is_map(output) ->
+          Engine.advance(workflow_id, workflow_module, step_name, output)
+          :ok
+
+        {:error, reason} ->
+          Engine.fail(workflow_id, workflow_module, step_name, reason)
+          :ok
+      end
     end
   end
 end
