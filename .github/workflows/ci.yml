@@ -59,5 +59,3 @@ jobs:
 
       - name: Run tests
         run: mix test
-        env:
-          DATABASE_URL: postgres://postgres:postgres@localhost:5432/floe_test

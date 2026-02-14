@@ -81,6 +81,15 @@ config :my_app, Oban,
 Each step is a module that implements `execute/2`. Optionally implement `compensate/2` for saga rollback.
 
 ```elixir
+defmodule MyApp.Steps.ValidateOrder do
+  @behaviour Floe.Step
+
+  @impl true
+  def execute(%{"order_id" => id}, _context) do
+    {:ok, %{validated: true, order_id: id}}
+  end
+end
+
 defmodule MyApp.Steps.ChargePayment do
   @behaviour Floe.Step
 
@@ -152,6 +161,7 @@ end
 ```elixir
 # Start a workflow
 {:ok, execution} = Floe.start(MyApp.OrderWorkflow, %{
+  order_id: 1,
   amount: 99_99,
   product_id: "SKU-123",
   quantity: 2,
@@ -160,7 +170,8 @@ end
 
 # Check status
 {:ok, execution} = Floe.get(execution.id)
-execution.status  # :pending | :running | :completed | :failed | :waiting | :compensated
+execution.status
+# :running | :completed | :failed | :waiting | :cancelled | :compensated
 
 # Cancel
 {:ok, execution} = Floe.cancel(execution.id)
